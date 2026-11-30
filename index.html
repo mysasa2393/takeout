@@ -1,0 +1,297 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>曼鯊餐坊 - 外送費與路線地圖試算</title>
+    <style>
+        * {
+            box-sizing: border-box;
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+        }
+        body {
+            background-color: #f4f6f8;
+            margin: 0;
+            padding: 20px;
+            display: flex;
+            justify-content: center;
+        }
+        .card {
+            background: #ffffff;
+            border-radius: 12px;
+            box-shadow: 0 4px 15px rgba(0,0,0,0.08);
+            max-width: 600px;
+            width: 100%;
+            padding: 24px;
+        }
+        h2 {
+            margin-top: 0;
+            color: #333;
+            font-size: 1.4rem;
+            border-bottom: 2px solid #007bff;
+            padding-bottom: 8px;
+        }
+        .store-info {
+            font-size: 0.9rem;
+            color: #666;
+            margin-bottom: 20px;
+            background: #f8f9fa;
+            padding: 10px;
+            border-radius: 6px;
+        }
+        .form-group {
+            margin-bottom: 16px;
+        }
+        label {
+            display: block;
+            font-weight: 600;
+            margin-bottom: 6px;
+            color: #444;
+        }
+        input[type="text"], input[type="number"] {
+            width: 100%;
+            padding: 10px 12px;
+            border: 1px solid #ccc;
+            border-radius: 6px;
+            font-size: 1rem;
+            background-color: #fff;
+        }
+        button.submit-btn {
+            width: 100%;
+            background-color: #007bff;
+            color: white;
+            border: none;
+            padding: 12px;
+            font-size: 1rem;
+            font-weight: bold;
+            border-radius: 6px;
+            cursor: pointer;
+            transition: background 0.2s;
+        }
+        button.submit-btn:hover {
+            background-color: #0056b3;
+        }
+        #map {
+            width: 100%;
+            height: 320px;
+            margin-top: 16px;
+            border-radius: 8px;
+            display: none;
+            border: 1px solid #ddd;
+        }
+        .result-box {
+            margin-top: 20px;
+            padding: 16px;
+            border-radius: 8px;
+            background-color: #e9ecef;
+            display: none;
+        }
+        .result-item {
+            display: flex;
+            justify-content: space-between;
+            margin-bottom: 8px;
+            font-size: 0.95rem;
+        }
+        .result-item.highlight {
+            font-size: 1.05rem;
+            font-weight: bold;
+            color: #111;
+            border-top: 1px dashed #ccc;
+            padding-top: 8px;
+            margin-top: 8px;
+        }
+        .error-msg {
+            color: #d9534f;
+            font-weight: bold;
+            margin-top: 10px;
+            display: none;
+        }
+
+        /* 修正 Google Autocomplete 下拉選單點擊與圖層層級問題 */
+        .pac-container {
+            z-index: 99999 !important;
+            pointer-events: auto !important;
+        }
+    </style>
+    <script src="https://maps.googleapis.com/maps/api/js?key=AIzaSyA6IKhdXxdWKQoMISXS8MtQ-AblL-M5_c8&libraries=places"></script>
+</head>
+<body>
+
+<div class="card">
+    <h2>曼鯊餐坊 外送費試算</h2>
+    <div class="store-info">
+        <strong>起點地址：</strong>臺北市中正區南昌路一段74巷6號<br>
+        <strong>預設模式：</strong>機車路線繪測
+    </div>
+
+    <div class="form-group">
+        <label for="address-input">外送地址</label>
+        <input type="text" id="address-input" placeholder="請輸入完整地址或搜尋關鍵字（例：景明街46號）" autocomplete="off">
+    </div>
+
+    <div class="form-group">
+        <label for="amount">預計餐點總金額 ($)</label>
+        <input type="number" id="amount" placeholder="請輸入金額" min="0" value="0">
+    </div>
+
+    <button class="submit-btn" onclick="calculateDelivery()">試算外送費與顯示路線</button>
+
+    <div id="error" class="error-msg"></div>
+
+    <div id="map"></div>
+
+    <div id="result" class="result-box">
+        <div class="result-item">
+            <span>機車騎乘距離：</span>
+            <span id="res-distance">-</span>
+        </div>
+        <div class="result-item highlight">
+            <span>外送規則：</span>
+            <span id="res-rule-summary" style="text-align: right;">-</span>
+        </div>
+        <div id="res-note" style="font-size: 0.85rem; color: #666; margin-top: 8px;"></div>
+    </div>
+</div>
+
+<script>
+    const ORIGIN_ADDRESS = "臺北市中正區南昌路一段74巷6號";
+    let map, directionsService, directionsRenderer, autocomplete;
+
+    const DELIVERY_RULES = [
+        { tier: "級距 1", minDist: 0, maxDist: 0.25, minOrder: 120, baseFee: 0, freeThreshold: 120 },
+        { tier: "級距 2", minDist: 0.25, maxDist: 1.0, minOrder: 120, baseFee: 100, freeThreshold: 500 },
+        { tier: "級距 3", minDist: 1.0, maxDist: 2.0, minOrder: 120, baseFee: 100, freeThreshold: 800 },
+        { tier: "級距 4", minDist: 2.0, maxDist: 3.0, minOrder: 300, baseFee: 100, freeThreshold: 1000 },
+        { tier: "級距 5", minDist: 3.0, maxDist: 5.0, minOrder: 1000, baseFee: 200, freeThreshold: 3000 }
+    ];
+
+    function initMap() {
+        directionsService = new google.maps.DirectionsService();
+        directionsRenderer = new google.maps.DirectionsRenderer();
+
+        const input = document.getElementById("address-input");
+        
+        // 綁定 Google Places Autocomplete
+        autocomplete = new google.maps.places.Autocomplete(input, {
+            componentRestrictions: { country: "tw" },
+            fields: ["formatted_address", "geometry", "name"]
+        });
+
+        // 監聽選單選擇事件
+        autocomplete.addListener("place_changed", () => {
+            const place = autocomplete.getPlace();
+            if (place && place.formatted_address) {
+                input.value = place.formatted_address;
+            } else if (place && place.name) {
+                input.value = place.name;
+            }
+        });
+    }
+
+    window.onload = initMap;
+
+    // 清理地址（過濾 3樓、3F 等號碼後方的樓層資訊，防止 GeoCoding 找不到點）
+    function cleanAddress(addr) {
+        return addr.replace(/[0-9一二三四五六七八九十]+[樓Ff].*/g, '').trim();
+    }
+
+    function calculateDelivery() {
+        const inputElem = document.getElementById("address-input");
+        const rawAddress = inputElem.value.trim();
+        const orderAmount = parseFloat(document.getElementById("amount").value) || 0;
+        const errorDiv = document.getElementById("error");
+        const resultDiv = document.getElementById("result");
+        const mapDiv = document.getElementById("map");
+
+        errorDiv.style.display = "none";
+        resultDiv.style.display = "none";
+        mapDiv.style.display = "none";
+
+        if (!rawAddress) {
+            showError("請輸入外送地址");
+            return;
+        }
+
+        const destAddress = cleanAddress(rawAddress);
+
+        const request = {
+            origin: ORIGIN_ADDRESS,
+            destination: destAddress,
+            travelMode: google.maps.TravelMode.TWO_WHEELER
+        };
+
+        directionsService.route(request, (result, status) => {
+            if (status === google.maps.DirectionsStatus.OK) {
+                mapDiv.style.display = "block";
+
+                if (!map) {
+                    map = new google.maps.Map(mapDiv, {
+                        zoom: 14,
+                        center: { lat: 25.03, lng: 121.51 }
+                    });
+                }
+                
+                directionsRenderer.setMap(map);
+                directionsRenderer.setDirections(result);
+
+                const route = result.routes[0].legs[0];
+                const distanceKm = route.distance.value / 1000;
+                
+                renderResult(distanceKm, orderAmount);
+            } else {
+                showError("無法規劃機車路線，請確認地址是否正確或詳細。");
+            }
+        });
+    }
+
+    function renderResult(distanceKm, amount) {
+        const resultDiv = document.getElementById("result");
+        
+        if (distanceKm > 5.0) {
+            showError(`機車騎乘距離為 ${distanceKm.toFixed(2)} 公里，已超過最遠外送距離限制 (5 公里)。`);
+            return;
+        }
+
+        const matchedRule = DELIVERY_RULES.find(
+            rule => distanceKm >= rule.minDist && distanceKm < rule.maxDist
+        );
+
+        if (!matchedRule) {
+            showError("無法比對適用的外送級距。");
+            return;
+        }
+
+        document.getElementById("res-distance").innerText = `${distanceKm.toFixed(2)} 公里`;
+
+        const noteDiv = document.getElementById("res-note");
+        const ruleSummarySpan = document.getElementById("res-rule-summary");
+
+        let feeText = matchedRule.baseFee === 0 ? "免運" : `運費 $${matchedRule.baseFee}`;
+        ruleSummarySpan.innerText = `低消 $${matchedRule.minOrder} / ${feeText} (滿 $${matchedRule.freeThreshold} 免運)`;
+
+        if (amount < matchedRule.minOrder) {
+            const diff = matchedRule.minOrder - amount;
+            noteDiv.innerText = `⚠️ 目前餐點金額 $${amount} 未達低消門檻，還差 $${diff}。`;
+            noteDiv.style.color = "#d9534f";
+        } else if (amount >= matchedRule.freeThreshold) {
+            noteDiv.innerText = `🎉 目前餐點金額 $${amount} 已達滿額免運門檻 ($0 運費)！`;
+            noteDiv.style.color = "#28a745";
+        } else {
+            const currentFee = matchedRule.baseFee;
+            const diffToFree = matchedRule.freeThreshold - amount;
+            noteDiv.innerText = `💡 目前需付運費 $${currentFee}，再消費 $${diffToFree} 即可享有免運！`;
+            noteDiv.style.color = "#007bff";
+        }
+
+        resultDiv.style.display = "block";
+    }
+
+    function showError(msg) {
+        const errorDiv = document.getElementById("error");
+        errorDiv.innerText = msg;
+        errorDiv.style.display = "block";
+    }
+</script>
+
+</body>
+</html>
